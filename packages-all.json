@@ -249,7 +249,7 @@
   {
     "name": "neo-pkg-dbus",
     "description": "",
-    "version": "v1.1.0",
+    "version": "v1.1.1",
     "icon": "https://raw.githubusercontent.com/machbase/neo-pkg-dbus/main/icon.svg",
     "docs": "https://raw.githubusercontent.com/machbase/neo-pkg-dbus/main/docs/index.en.md",
     "homepage": null,
@@ -265,8 +265,13 @@
       "stargazers_count": 0,
       "forks_count": 0
     },
-    "released_at": "2026-11-11T05:20:07Z",
+    "released_at": "2026-11-24T04:20:40Z",
     "versions": [
+      {
+        "version": "v1.1.1",
+        "minServer": "8.5.8",
+        "released_at": "2026-11-24T04:20:40Z"
+      },
       {
         "version": "v1.1.0",
         "minServer": "8.5.8",
