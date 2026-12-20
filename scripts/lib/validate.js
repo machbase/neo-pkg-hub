@@ -15,6 +15,12 @@
 //                   ships package.json `minServerVersion`).
 //   - monotonic:    within a package, a newer version's minServer is >= an older
 //                   version's minServer.
+//   - ceiling/deps: an optional maxServer is a version or x-range at or above
+//                   minServer, and optional neoDependencies map catalog package
+//                   names to semver ranges (WARN — machbase/neo#1587).
+//   - types:        an optional package-level neoTypes is a non-empty array of
+//                   known types (`app`, `library`); a package another one lists in
+//                   neoDependencies should say `library` (WARN — machbase/neo#1587).
 //   - no-regression: against an optional baseline (argv[3], the committed
 //                   packages.json), a package that had an icon must still have one.
 //                   A throttled icon probe once blanked three icons and the job
@@ -64,6 +70,23 @@ if (baselineFile) {
 }
 const baselineByName = new Map(baseline.map((p) => [p.name, p]));
 
+// Every package this catalog lists — what a `neoDependencies` name must be one of.
+const names = new Set(data.map((p) => p && p.name).filter(Boolean));
+
+// What a package can say it is (neoTypes, machbase/neo#1587). The App Store filters by
+// these; a value it does not know is dropped there, so the list here and the App Store's
+// must grow together.
+const KNOWN_TYPES = ['app', 'library'];
+// Packages some version of another package depends on — they are used as a library.
+const usedAsDependency = new Map();
+for (const pkg of data) {
+    for (const row of (pkg && Array.isArray(pkg.versions) ? pkg.versions : [])) {
+        const deps = row && row.neoDependencies;
+        if (!deps || typeof deps !== 'object' || Array.isArray(deps)) continue;
+        for (const dep of Object.keys(deps)) if (!usedAsDependency.has(dep)) usedAsDependency.set(dep, pkg.name);
+    }
+}
+
 for (const pkg of data) {
     const name = pkg && pkg.name ? pkg.name : '<unnamed>';
     const versions = Array.isArray(pkg.versions) ? pkg.versions : null;
@@ -76,6 +99,22 @@ for (const pkg of data) {
             warnings.push(`${msg} — allowed via ALLOW_ICON_REMOVAL`);
         } else {
             errors.push(`${msg} — a failed probe, not a real removal? re-run, or set ALLOW_ICON_REMOVAL=1 if intended`);
+        }
+    }
+
+    // types — WARN only: a wrong value costs the package its place in the App Store's
+    // type filter, not its publication.
+    if (pkg.neoTypes !== undefined) {
+        const t = pkg.neoTypes;
+        if (!Array.isArray(t) || t.length === 0 || !t.every((x) => typeof x === 'string')) {
+            warnings.push(`${name}: neoTypes must be a non-empty array of strings, e.g. ["app"] (got ${JSON.stringify(t)})`);
+        } else {
+            const unknown = t.filter((x) => !KNOWN_TYPES.includes(x));
+            if (unknown.length) warnings.push(`${name}: neoTypes ${JSON.stringify(unknown)} unknown — one of ${KNOWN_TYPES.join(', ')}`);
+            if (new Set(t).size !== t.length) warnings.push(`${name}: neoTypes lists a type twice`);
+            if (usedAsDependency.has(name) && !t.includes('library')) {
+                warnings.push(`${name}: ${usedAsDependency.get(name)} lists it in neoDependencies, but its neoTypes has no "library"`);
+            }
         }
     }
 
@@ -102,6 +141,31 @@ for (const pkg of data) {
             (STRICT ? errors : warnings).push(`${name} ${row.version}: minServer empty (backfill needed)`);
         } else if (!semver.valid(strip(row.minServer))) {
             errors.push(`${name} ${row.version}: invalid minServer "${row.minServer}"`);
+        }
+        // optional server ceiling and package dependencies (issue machbase/neo#1587).
+        // A malformed value is a WARNING: the App Store refuses that version by itself
+        // and says why, while an error here would stop publication for every package.
+        if (row.maxServer !== undefined && row.maxServer !== null && row.maxServer !== '') {
+            const max = typeof row.maxServer === 'string' ? strip(row.maxServer) : '';
+            if (!/^\d+(\.(\d+|[xX*]))?(\.(\d+|[xX*]))?$/.test(max)) {
+                warnings.push(`${name} ${row.version}: invalid maxServer "${row.maxServer}" (a version or x-range, e.g. 8.9.x)`);
+            } else if (row.minServer && semver.valid(strip(row.minServer)) && !semver.satisfies(strip(row.minServer), `<=${max}`)) {
+                warnings.push(`${name} ${row.version}: maxServer ${row.maxServer} is below minServer ${row.minServer}`);
+            }
+        }
+        if (row.neoDependencies !== undefined) {
+            const deps = row.neoDependencies;
+            if (!deps || typeof deps !== 'object' || Array.isArray(deps)) {
+                warnings.push(`${name} ${row.version}: neoDependencies is not an object`);
+            } else {
+                for (const [dep, range] of Object.entries(deps)) {
+                    if (typeof range !== 'string' || semver.validRange(range) === null) {
+                        warnings.push(`${name} ${row.version}: neoDependencies "${dep}": "${range}" is not a version range`);
+                    } else if (!names.has(dep)) {
+                        warnings.push(`${name} ${row.version}: neoDependencies "${dep}" is not in this catalog`);
+                    }
+                }
+            }
         }
     }
 
