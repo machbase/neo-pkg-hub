@@ -214,13 +214,15 @@ https://raw.githubusercontent.com/<owner>/neo-pkg-hub/main/packages-all.json   #
 - **PR**: `packages.yaml`을 변경하는 PR은 `validate-yaml`만 실행 (packages.json 재생성·push 없음)
 - **수동**: GitHub Actions → `sync packages` → Run workflow
 - **로컬**: `yq`, `jq`, `node` 설치 후 `npm install && bash scripts/sync.sh && npm run validate` (필요 시 `GITHUB_TOKEN` 환경변수 설정)
+- **sync 스크립트 테스트**: `npm test` — 가짜 GitHub를 띄워 `sync.sh`와 `validate.js`를 함께 돌립니다. 실제 GitHub에는 요청하지 않습니다.
 
 ## 저장소를 읽을 수 없을 때
 
-등록된 저장소가 private으로 바뀌거나, 삭제·이름 변경되거나, GitHub 장애가 재시도(3회)를 넘겨 지속되면 sync는 **그 패키지의 갱신만 건너뛰고 직전 엔트리를 그대로 다시 발행**합니다. 나머지 패키지는 정상 갱신됩니다. 하나가 막혀 전체 발행이 멈추는 일은 없습니다.
+엔트리는 **저장소 정보 · 최신 릴리스 · 그 태그의 `package.json`을 모두 읽었을 때만** 새로 만듭니다. 등록된 저장소가 private으로 바뀌거나, 삭제·이름 변경되거나, GitHub 장애가 재시도(3회)를 넘겨 지속되어 이 중 하나라도 읽지 못하면 sync는 **그 패키지의 갱신만 건너뛰고 직전 엔트리를 그대로 다시 발행**합니다. 나머지 패키지는 정상 갱신됩니다. 하나가 막혀 전체 발행이 멈추는 일은 없습니다.
 
 - **hub는 스스로 항목을 지우지 않습니다.** 카탈로그에서 실제로 내리려면 `packages.yaml`에서 항목을 제거하세요.
-- 404(private/삭제)와 5xx(장애)를 **구분하지 않습니다.** 어느 쪽이든 동작이 "이전 값 유지"로 같기 때문입니다.
+- 저장소 조회의 404(private/삭제)와 5xx(장애)를 **구분하지 않습니다.** 어느 쪽이든 동작이 "이전 값 유지"로 같기 때문입니다.
+- 릴리스와 `package.json`은 **"없음"(404)과 "못 읽음"(그 밖의 응답, 무응답, JSON이 아닌 내용)을 구분합니다.** 없으면 없는 대로 발행하고(릴리스 없음 → 이력 유지, `package.json` 없음 → 빈 `minServer`), 못 읽었으면 그 버전을 이번에는 발행하지 않고 다음 sync에서 다시 읽습니다. 버전 행은 한 번 쓰면 덮어쓰지 않으므로, 못 읽은 것을 "종속 없음"으로 기록하면 그 버전의 종속과 서버 상한이 영영 빠집니다.
 - `experiment` 플래그만은 `packages.yaml` 값으로 다시 적용됩니다 — 저장소를 못 읽어도 게이트의 source of truth는 yaml입니다.
 - 한 번도 발행된 적 없는 패키지(신규 등록 시 오타, 처음부터 private)는 되살릴 엔트리가 없으므로 그냥 빠집니다.
 - skip이 하나라도 있으면 `sync.sh`는 `exit 2`로 끝나고, 워크플로는 **발행·commit·push를 모두 마친 뒤 마지막에 job을 실패**시킵니다. 조치할 때까지 매일 red가 뜹니다.

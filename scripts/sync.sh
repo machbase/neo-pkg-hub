@@ -72,22 +72,31 @@ probe_status() {
   echo "$code"
 }
 
-# Fetches a JSON document, retrying transient failures. Echoes the body on success
-# and NOTHING on failure, always returning 0 — a non-zero return here would be fatal
-# under `set -e`, which is exactly the blast radius this exists to remove: one
-# unreadable repository used to abort the run and stop publication for every other
-# package. Callers decide what an empty body means.
-fetch_json() {
-  local url="$1" body attempt
+# Reads one JSON object from GitHub into GH_BODY, and what the answer was into GH_CODE:
+#   200  GH_BODY is the object
+#   404  GitHub says there is none
+#   *    it could not be read: no answer, an error, or a body that is not a JSON object,
+#        still so after the retries
+# "There is none" and "could not be read" have to stay apart, because a version row is
+# written once and carried forward for good: a failed read recorded as "declares nothing"
+# publishes a version whose requirements the App Store will never learn of. Always
+# returns 0; a non-zero return would be fatal under `set -e` and stop publication for
+# every other package.
+gh_read() {
+  local url="$1" accept="${2:-application/vnd.github+json}" out attempt
   for attempt in 1 2 3; do
-    if body=$(curl -fsSL ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
-      -H "Accept: application/vnd.github+json" "$url"); then
-      echo "$body"
-      return 0
+    out=$(curl -sSL -w '\n%{http_code}' ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
+      -H "Accept: $accept" "$url") || out=$'\n000'
+    GH_CODE="${out##*$'\n'}"
+    GH_BODY="${out%$'\n'*}"
+    if [[ "$GH_CODE" == "200" ]] && ! jq -es 'length == 1 and (.[0] | type) == "object"' <<<"$GH_BODY" >/dev/null 2>&1; then
+      GH_CODE="200, not a JSON object"
     fi
+    case "$GH_CODE" in
+      200|404) return 0 ;;
+    esac
     if [[ $attempt -lt 3 ]]; then sleep $((attempt * 2)); fi
   done
-  return 0
 }
 
 # Existing accumulator (empty array on first run). packages-all.json is the superset
@@ -105,8 +114,8 @@ done
 count=$(yq '.packages | length' "$PACKAGES_YAML")
 results="[]"
 all_results="[]"
-# Packages whose repository could not be read this run. Non-empty ⇒ exit 2 at the
-# end, which the workflow turns into a red job AFTER publishing (see sync.yml).
+# Packages that could not be read in full this run. Non-empty ⇒ exit 2 at the end,
+# which the workflow turns into a red job AFTER publishing (see sync.yml).
 skipped=()
 
 for ((i=0; i<count; i++)); do
@@ -132,15 +141,62 @@ for ((i=0; i<count; i++)); do
 
   echo "Syncing: $org/$repo (name: $name)"
 
-  repo_json=$(fetch_json "$GH_API/repos/$org/$repo")
+  # ---- read ------------------------------------------------------------------
+  # Everything an entry is made of is read before any of it is used. `unread` names the
+  # first thing that could not be.
+  unread=""
+  repo_json=""
+  version=""
+  released_at=""
+  present="false"
+  pkg_json="{}"
+  prev_versions=$(echo "$existing" | jq --arg name "$name" \
+    '(map(select(.name == $name)) | .[0].versions) // []')
 
-  # A repository that cannot be read — private now, deleted, renamed, or a GitHub
-  # failure that outlived the retries — must not take the run down with it. Publish
-  # the last known entry unchanged and move on.
+  gh_read "$GH_API/repos/$org/$repo"
+  if [[ "$GH_CODE" == "200" ]]; then
+    repo_json="$GH_BODY"
+  else
+    unread="repository (HTTP $GH_CODE)"
+  fi
+
+  if [[ -z "$unread" ]]; then
+    gh_read "$GH_API/repos/$org/$repo/releases/latest"
+    case "$GH_CODE" in
+      200)
+        version=$(jq -r '.tag_name // ""' <<<"$GH_BODY")
+        released_at=$(jq -r '.published_at // ""' <<<"$GH_BODY")
+        ;;
+      404) ;; # no release yet
+      *) unread="latest release (HTTP $GH_CODE)" ;;
+    esac
+  fi
+
+  if [[ -z "$unread" && -n "$version" ]]; then
+    present=$(echo "$prev_versions" | jq --arg v "$version" 'any(.[]; .version == $v)')
+    # package.json at the release TAG (not the default branch): what a new version row
+    # and `neoTypes` are filled from. Not needed when the row exists and the yaml says
+    # the types.
+    if [[ "$present" != "true" || "$types_override" == "null" ]]; then
+      # (the tag is encoded: a bare `+` in a query is a space, and GitHub then says 404)
+      tag_ref=$(jq -rn --arg v "$version" '$v | @uri')
+      gh_read "$GH_API/repos/$org/$repo/contents/package.json?ref=$tag_ref" "application/vnd.github.raw+json"
+      case "$GH_CODE" in
+        200) pkg_json="$GH_BODY" ;;
+        404) ;; # the release has no package.json: it declares nothing
+        *) unread="package.json of $version (HTTP $GH_CODE)" ;;
+      esac
+    fi
+  fi
+
+  # A package that cannot be read in full — its repository is private now, deleted or
+  # renamed, or a GitHub failure outlived the retries on any of the reads above — must
+  # not take the run down with it, and must not be published from the part that was
+  # read. Publish the last known entry unchanged and move on; the next run reads again.
   #
-  # There is deliberately no attempt to tell those cases apart. A 404 (private /
-  # gone) and a 5xx (GitHub is unwell) lead to the same action here, because the hub
-  # NEVER removes an entry on its own: taking a package out of the catalog is an
+  # There is deliberately no attempt to tell those cases apart. A 404 on the repository
+  # (private / gone) and a 5xx (GitHub is unwell) lead to the same action here, because
+  # the hub NEVER removes an entry on its own: taking a package out of the catalog is an
   # explicit `packages.yaml` edit. That leaves nothing for a status-code check to
   # decide, and it is why no drop heuristic, streak counter, or separate history
   # store is needed to keep versions[] safe — the entry is simply never dropped.
@@ -148,13 +204,15 @@ for ((i=0; i<count; i++)); do
   # The cost is that a private package keeps a broken card (icon/docs/release assets
   # all 404) until someone edits the yaml. The `exit 2` below is what makes sure
   # someone does.
-  if [[ -z "$repo_json" ]]; then
-    skipped+=("$name")
-    prev_entry=$(echo "$existing" | jq --arg name "$name" \
-      '(map(select(.name == $name)) | .[0]) // null')
+  if [[ -n "$unread" ]]; then
+    skipped+=("$name: $unread")
+    # An entry without a version has nothing to carry forward, and only an experiment
+    # package may be listed without one (see the validator): not published yet, either way.
+    prev_entry=$(echo "$existing" | jq --arg name "$name" --argjson e "$experiment" \
+      '(map(select(.name == $name)) | .[0]) // null | if $e or ((.versions // []) | length) > 0 then . else null end')
 
     if [[ "$prev_entry" == "null" ]]; then
-      echo "  ! repo unreachable and never published — omitting $name from this run"
+      echo "  ! could not read $unread, and never published — omitting $name from this run"
       continue
     fi
 
@@ -170,18 +228,12 @@ for ((i=0; i<count; i++)); do
     if [[ "$experiment" != "true" ]]; then
       results=$(echo "$results" | jq --argjson e "$prev_entry" '. + [$e]')
     fi
-    echo "  = repo unreachable — carrying previous entry forward unchanged"
+    echo "  ! could not read $unread — carrying previous entry forward unchanged"
     continue
   fi
 
   default_branch=$(echo "$repo_json" | jq -r '.default_branch')
   full_name=$(echo "$repo_json" | jq -r '.full_name')
-
-  release_json=$(curl -sSL ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
-    -H "Accept: application/vnd.github+json" \
-    "$GH_API/repos/$org/$repo/releases/latest" || echo '{}')
-  version=$(echo "$release_json" | jq -r '.tag_name // ""')
-  released_at=$(echo "$release_json" | jq -r '.published_at // ""')
 
   prev_icon=$(echo "$existing" | jq -r --arg name "$name" \
     '(map(select(.name == $name)) | .[0].icon) // ""')
@@ -221,39 +273,18 @@ for ((i=0; i<count; i++)); do
   homepage_url=$(echo "$repo_json" | jq -r '.homepage // ""')
 
   # ---- versions[] non-destructive merge --------------------------------------
-  prev_versions=$(echo "$existing" | jq --arg name "$name" \
-    '(map(select(.name == $name)) | .[0].versions) // []')
-
-  present="false"
-  if [[ -n "$version" ]]; then
-    present=$(echo "$prev_versions" | jq --arg v "$version" 'any(.[]; .version == $v)')
-  fi
-
-  latest_pkg=""
   if [[ -n "$version" && "$present" != "true" ]]; then
-    # New release: auto-fill minServer from package.json at the release TAG (not the
-    # default branch). Missing/empty → left blank for manual backfill; the validator
-    # flags it (gate 3a/3c).
+    # New release: auto-fill minServer from package.json. It declares none → left blank
+    # for manual backfill; the validator flags it (gate 3a/3c).
     #
     # The server ceiling and the package dependencies come from the same file
     # (machbase/neo#1587): `maxServerVersion` → maxServer, `neoDependencies` as is.
     # Both are optional and only written when present, so the App Store can decide
     # BEFORE downloading anything. Like minServer they are read once, when the
     # version first appears; older rows are carried forward as they are.
-    min_server=""
-    max_server=""
-    neo_deps="null"
-    pkg_meta=$(curl -fsSL ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
-      -H "Accept: application/vnd.github+json" \
-      "$GH_API/repos/$org/$repo/contents/package.json?ref=$version" 2>/dev/null || echo "")
-    if [[ -n "$pkg_meta" ]]; then
-      decoded=$(echo "$pkg_meta" | jq -r '.content // ""' | base64 -d 2>/dev/null || echo "")
-      min_server=$(echo "$decoded" | jq -r '.minServerVersion // ""' 2>/dev/null || echo "")
-      max_server=$(echo "$decoded" | jq -r '.maxServerVersion // "" | tostring' 2>/dev/null || echo "")
-      neo_deps=$(echo "$decoded" | jq -c '.neoDependencies // null' 2>/dev/null || echo "null")
-      [[ -n "$neo_deps" ]] || neo_deps="null"
-      latest_pkg="$decoded"
-    fi
+    min_server=$(jq -r '.minServerVersion // ""' <<<"$pkg_json")
+    max_server=$(jq -r '.maxServerVersion // ""' <<<"$pkg_json")
+    neo_deps=$(jq -c '.neoDependencies // null' <<<"$pkg_json")
     new_row=$(jq -n --arg v "$version" --arg m "$min_server" --arg x "$max_server" --argjson d "$neo_deps" --arg r "$released_at" \
       '{version: $v, minServer: $m}
        + (if $x == "" then {} else {maxServer: $x} end)
@@ -267,20 +298,9 @@ for ((i=0; i<count; i++)); do
 
   # neoTypes — package-level, so unlike the version rows it is refreshed on EVERY sync
   # (like the description): the yaml override, else the latest release's package.json.
-  # Absent or unreadable → no field; the App Store files the package under "Unspecified".
-  neo_types="null"
-  if [[ "$types_override" != "null" ]]; then
-    neo_types="$types_override"
-  elif [[ -n "$version" ]]; then
-    if [[ -z "$latest_pkg" ]]; then
-      pkg_meta=$(curl -fsSL ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
-        -H "Accept: application/vnd.github+json" \
-        "$GH_API/repos/$org/$repo/contents/package.json?ref=$version" 2>/dev/null || echo "")
-      [[ -n "$pkg_meta" ]] && latest_pkg=$(echo "$pkg_meta" | jq -r '.content // ""' | base64 -d 2>/dev/null || echo "")
-    fi
-    neo_types=$(echo "$latest_pkg" | jq -c '.neoTypes // null' 2>/dev/null || echo "null")
-    [[ -n "$neo_types" ]] || neo_types="null"
-  fi
+  # It declares none → no field; the App Store files the package under "Unspecified".
+  neo_types="$types_override"
+  [[ "$neo_types" != "null" ]] || neo_types=$(jq -c '.neoTypes // null' <<<"$pkg_json")
   [[ "$neo_types" != "null" ]] && echo "  neoTypes: $neo_types"
 
   # Top-level mirror = latest (versions[0]).
@@ -339,9 +359,11 @@ echo "Wrote $ALL_JSON ($(echo "$all_results" | jq 'length') packages, $(echo "$a
 
 if [[ ${#skipped[@]} -gt 0 ]]; then
   echo
-  echo "WARNING ${#skipped[@]} package(s) unreachable: ${skipped[*]}"
-  echo "  Their previous entries were republished unchanged, so the catalog is intact."
-  echo "  Restore public access, or remove the package from $PACKAGES_YAML — the hub"
-  echo "  does not drop an entry on its own."
+  echo "WARNING ${#skipped[@]} package(s) could not be read:"
+  printf '  %s\n' "${skipped[@]}"
+  echo "  Their previous entries were republished unchanged, so the catalog is intact; a"
+  echo "  new release of theirs is not in it yet. The next sync reads them again. If this"
+  echo "  repeats, restore public access or fix the file, or remove the package from"
+  echo "  $PACKAGES_YAML — the hub does not drop an entry on its own."
   exit 2
 fi
