@@ -13,39 +13,46 @@ packages:
       repo: neo-pkg-replication
       docs: neo-pkg-replication/docs/index.en.md
       experiment: false
+      neoTypes: [app]
 
     - name: neo-pkg-opcua-client
       organization: machbase
       repo: neo-pkg-opcua-client
       docs: neo-pkg-opcua-client/docs/index.en.md
       experiment: false
+      neoTypes: [app]
 
     - name: neo-pkg-llm-chat
       organization: machbase
       repo: neo-pkg-llm-chat
       docs: neo-pkg-llm-chat/docs/index.en.md
       experiment: false
+      neoTypes: [app]
 
     - name: neo-pkg-blackbox
       organization: machbase
       repo: neo-pkg-blackbox
       docs: neo-pkg-blackbox/docs/index.en.md
       experiment: false
+      neoTypes: [app]
 
     - name: neo-pkg-dbus
       organization: machbase
       repo: neo-pkg-dbus
       docs: neo-pkg-dbus/docs/index.en.md
       experiment: true
+      neoTypes: [app]
 
     - name: neo-pkg-bearing-analytics
       organization: machbase
       repo: neo-pkg-bearing-analytics
       docs: neo-pkg-bearing-analytics/README.md
       experiment: false
+      neoTypes: [app]
 
     - name: neo-pkg-theme-builder
       organization: machbase
       repo: neo-pkg-theme-builder
       docs: neo-pkg-theme-builder/README.md
       experiment: true
+      neoTypes: [app]

@@ -52,6 +52,17 @@ jobs:
           fi
           exit $fail
 
+      # neoTypes (machbase/neo#1587) is optional, but a hand-written one here wins over
+      # the package's own package.json — so a typo must not reach the catalog: a
+      # non-empty list of known types only. Keep the list in step with validate.js.
+      - name: Check neoTypes field
+        run: |
+          bad=$(yq -o=json -I=0 '[.packages[] | select(has("neoTypes")) | select((.neoTypes | tag != "!!seq") or (.neoTypes | length == 0) or ([.neoTypes[] | select(. != "app" and . != "library")] | length > 0)) | .name]' packages.yaml)
+          if [[ "$bad" != "[]" ]]; then
+            echo "ERROR neoTypes must be a non-empty list of: app, library — e.g. neoTypes: [app]: $bad"
+            exit 1
+          fi
+
   sync:
     needs: validate-yaml
     # Pull requests validate packages.yaml only — they must never regenerate or

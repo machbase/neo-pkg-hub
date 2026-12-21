@@ -4,7 +4,8 @@ set -euo pipefail
 # Publishes packages.json in the versions[] schema (issue machbase/neo#1369).
 #
 # packages.json is a NON-DESTRUCTIVE version-history accumulator: each package keeps
-# a `versions: [{version, minServer, released_at}]` list. This script reads the
+# a `versions: [{version, minServer, maxServer?, neoDependencies?, released_at}]` list
+# (maxServer / neoDependencies: issue machbase/neo#1587). This script reads the
 # existing packages.json, refreshes repo metadata, and PREPENDS only newly-released
 # versions — existing rows (and their hand-curated / previously auto-filled minServer
 # values) are carried forward verbatim, so daily syncs never wipe minServer data.
@@ -123,6 +124,12 @@ for ((i=0; i<count; i++)); do
   experiment=$(yq -r ".packages[$i].experiment // false" "$PACKAGES_YAML")
   [[ "$experiment" == "true" ]] || experiment="false"
 
+  # What the package is (machbase/neo#1587): `neoTypes`, an array of `app` (opened on
+  # its own) and `library` (used by other packages through neoDependencies). Normally
+  # read from the latest release's package.json below; a packages.yaml `neoTypes`
+  # wins, for a package whose package.json does not declare it (yet).
+  types_override=$(yq -o=json -I=0 ".packages[$i].neoTypes // null" "$PACKAGES_YAML")
+
   echo "Syncing: $org/$repo (name: $name)"
 
   repo_json=$(fetch_json "$GH_API/repos/$org/$repo")
@@ -155,6 +162,10 @@ for ((i=0; i<count; i++)); do
     # entry: the yaml stays the gate's source of truth even when the repo is dark,
     # so flipping the flag still takes effect on an unreachable package.
     prev_entry=$(echo "$prev_entry" | jq --argjson e "$experiment" '.experiment = $e')
+    # the yaml override takes effect on a dark repo too, like `experiment`
+    if [[ "$types_override" != "null" ]]; then
+      prev_entry=$(echo "$prev_entry" | jq --argjson t "$types_override" '.neoTypes = $t')
+    fi
     all_results=$(echo "$all_results" | jq --argjson e "$prev_entry" '. + [$e]')
     if [[ "$experiment" != "true" ]]; then
       results=$(echo "$results" | jq --argjson e "$prev_entry" '. + [$e]')
@@ -218,25 +229,59 @@ for ((i=0; i<count; i++)); do
     present=$(echo "$prev_versions" | jq --arg v "$version" 'any(.[]; .version == $v)')
   fi
 
+  latest_pkg=""
   if [[ -n "$version" && "$present" != "true" ]]; then
     # New release: auto-fill minServer from package.json at the release TAG (not the
     # default branch). Missing/empty → left blank for manual backfill; the validator
     # flags it (gate 3a/3c).
+    #
+    # The server ceiling and the package dependencies come from the same file
+    # (machbase/neo#1587): `maxServerVersion` → maxServer, `neoDependencies` as is.
+    # Both are optional and only written when present, so the App Store can decide
+    # BEFORE downloading anything. Like minServer they are read once, when the
+    # version first appears; older rows are carried forward as they are.
     min_server=""
+    max_server=""
+    neo_deps="null"
     pkg_meta=$(curl -fsSL ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
       -H "Accept: application/vnd.github+json" \
       "$GH_API/repos/$org/$repo/contents/package.json?ref=$version" 2>/dev/null || echo "")
     if [[ -n "$pkg_meta" ]]; then
       decoded=$(echo "$pkg_meta" | jq -r '.content // ""' | base64 -d 2>/dev/null || echo "")
       min_server=$(echo "$decoded" | jq -r '.minServerVersion // ""' 2>/dev/null || echo "")
+      max_server=$(echo "$decoded" | jq -r '.maxServerVersion // "" | tostring' 2>/dev/null || echo "")
+      neo_deps=$(echo "$decoded" | jq -c '.neoDependencies // null' 2>/dev/null || echo "null")
+      [[ -n "$neo_deps" ]] || neo_deps="null"
+      latest_pkg="$decoded"
     fi
-    new_row=$(jq -n --arg v "$version" --arg m "$min_server" --arg r "$released_at" \
-      '{version: $v, minServer: $m, released_at: (if $r == "" then null else $r end)}')
+    new_row=$(jq -n --arg v "$version" --arg m "$min_server" --arg x "$max_server" --argjson d "$neo_deps" --arg r "$released_at" \
+      '{version: $v, minServer: $m}
+       + (if $x == "" then {} else {maxServer: $x} end)
+       + (if $d == null or $d == {} then {} else {neoDependencies: $d} end)
+       + {released_at: (if $r == "" then null else $r end)}')
     versions=$(echo "$prev_versions" | jq --argjson new "$new_row" '[$new] + .')
-    echo "  + new version $version (minServer: ${min_server:-<empty — backfill needed>})"
+    echo "  + new version $version (minServer: ${min_server:-<empty — backfill needed>}${max_server:+, maxServer: $max_server}$([[ "$neo_deps" != "null" ]] && echo ", neoDependencies: $neo_deps"))"
   else
     versions="$prev_versions"
   fi
+
+  # neoTypes — package-level, so unlike the version rows it is refreshed on EVERY sync
+  # (like the description): the yaml override, else the latest release's package.json.
+  # Absent or unreadable → no field; the App Store files the package under "Unspecified".
+  neo_types="null"
+  if [[ "$types_override" != "null" ]]; then
+    neo_types="$types_override"
+  elif [[ -n "$version" ]]; then
+    if [[ -z "$latest_pkg" ]]; then
+      pkg_meta=$(curl -fsSL ${AUTH_HEADER[@]+"${AUTH_HEADER[@]}"} \
+        -H "Accept: application/vnd.github+json" \
+        "$GH_API/repos/$org/$repo/contents/package.json?ref=$version" 2>/dev/null || echo "")
+      [[ -n "$pkg_meta" ]] && latest_pkg=$(echo "$pkg_meta" | jq -r '.content // ""' | base64 -d 2>/dev/null || echo "")
+    fi
+    neo_types=$(echo "$latest_pkg" | jq -c '.neoTypes // null' 2>/dev/null || echo "null")
+    [[ -n "$neo_types" ]] || neo_types="null"
+  fi
+  [[ "$neo_types" != "null" ]] && echo "  neoTypes: $neo_types"
 
   # Top-level mirror = latest (versions[0]).
   top_version=$(echo "$versions" | jq -r '.[0].version // ""')
@@ -253,6 +298,7 @@ for ((i=0; i<count; i++)); do
     --arg released_at "$top_released" \
     --argjson versions "$versions" \
     --argjson experiment "$experiment" \
+    --argjson types "$neo_types" \
     --argjson r "$repo_json" \
     '{
       name: $name,
@@ -275,7 +321,7 @@ for ((i=0; i<count; i++)); do
       },
       released_at: (if $released_at == "" then null else $released_at end),
       versions: $versions
-    }')
+    } + (if $types == null then {} else {neoTypes: $types} end)')
 
   # Every package goes into the experiment-aware view. Only non-experiment ones are
   # also written to packages.json — an experiment package must never land there,

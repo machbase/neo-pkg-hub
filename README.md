@@ -33,6 +33,7 @@ packages:
     docs: neo-pkg-replication/docs/index.en.md   # 선택: 문서 경로 (저장소 루트 기준)
     icon: https://example.com/custom.png         # 선택: 아이콘 URL override
     experiment: false                            # 필수: true면 packages.json(카탈로그)에서 제외
+    neoTypes: [app]                              # 선택: 패키지 종류 override (아래 neoTypes 참고)
 ```
 
 다음 sync 실행 시 자동으로 `packages.json`이 갱신됩니다. `packages.yaml`을 main에 push하면 cron을 기다리지 않고 즉시 sync가 돕니다.
@@ -45,6 +46,7 @@ packages:
 - **icon**: 각 패키지 저장소 루트에 `icon.svg` 또는 `icon.png`를 두면 자동 감지됩니다 (sync 시 HEAD 요청으로 `svg` → `png` 순 확인). 둘 다 없으면 `null`. 다른 경로/파일명을 쓰려면 `icon` 필드에 전체 URL로 override.
 - **version / released_at**: GitHub `releases/latest` API에서 `tag_name`과 `published_at`을 가져와 채웁니다. 릴리스가 없으면 `null`.
 - **homepage**: GitHub 저장소 메타데이터의 `homepage` 값.
+- **neoTypes**: (선택) 패키지가 **무엇인지** — 배열, 값은 `app`(혼자 열어 쓰는 화면이 있음)과 `library`(다른 패키지가 `neoDependencies`로 가져다 씀). 둘 다일 수 있습니다. 패키지 단위라 버전 행이 아니라 최상위에 실리고, 설명처럼 **sync마다** 최신 릴리스 태그의 `package.json` `neoTypes`를 다시 읽습니다. `packages.yaml`에 `neoTypes`를 쓰면 그 값이 이깁니다(패키지의 `package.json`이 아직 선언하지 않았을 때). 없으면 필드가 빠지고, neo-web 앱스토어의 종류 필터에서 `Unspecified`로 묶입니다. yaml 값은 CI가 형식을 검사(오류)하고, `package.json`에서 읽은 값은 validator가 경고만 합니다 — 모르는 값, 다른 패키지가 의존으로 쓰는데 `library`가 없는 경우 포함 (machbase/neo#1587).
 - **experiment**: **전 패키지 필수, boolean.** `true`면 `packages.json`에 싣지 않고 `packages-all.json`에만 실어, experiment 모드 서버의 neo-web 카탈로그에만 나타납니다. `false`면 두 파일 모두에 실립니다 (이슈 machbase/neo#1438, machbase/neo#1584). 자세한 내용은 [experiment 게이트](#experiment-게이트) 참고.
 
 클라이언트는 `icon`/`docs`가 `null`이거나 로드 실패 시 fallback 처리하세요.
@@ -132,6 +134,7 @@ CI 게이트 (`sync.yml`의 `validate-yaml` job, PR·push·cron 모두에서 실
     "docs": "https://raw.githubusercontent.com/machbase/neo-pkg-replication/main/docs/index.en.md",
     "homepage": "http://docs.machbase.com",
     "experiment": false,
+    "neoTypes": ["app"],
     "github": {
       "organization": "machbase",
       "repo": "neo-pkg-replication",
@@ -162,11 +165,14 @@ CI 게이트 (`sync.yml`의 `validate-yaml` job, PR·push·cron 모두에서 실
 | --- | --- |
 | `version` | 릴리스 태그명 (`1.0.4`, `v1.0.9` 등) |
 | `minServer` | 이 버전이 요구하는 **최소 machbase-neo 서버 버전** (leading `v` 없는 plain semver, 예 `8.5.4`) |
+| `maxServer` | (선택) 이 버전이 지원하는 **최대 machbase-neo 서버 버전**. 포함, 버전 또는 x 범위(`8.9.3`, `8.9.x` = 8.9의 모든 패치). 없으면 상한 없음 (machbase/neo#1587) |
+| `neoDependencies` | (선택) 이 버전이 쓰는 **다른 neo 패키지와 허용 버전 범위** `{ "neo-pkg-...": "^3.3.0" }` (semver 범위). 없으면 종속 없음 (machbase/neo#1587) |
 | `released_at` | 릴리스 시각 (ISO8601) |
 
 **minServer 출처 / 관리**
 
 - **자동(latest)**: 새 릴리스 발견 시 `sync.sh`가 그 **릴리스 태그 시점의 `package.json`** `minServerVersion`을 읽어 채웁니다 (`GET /repos/.../contents/package.json?ref=<tag>`). 패키지에 `minServerVersion`이 없으면 비워두며 validator가 경고/실패로 표시 → 수동 백필.
+- **maxServer / neoDependencies**: 같은 때 같은 `package.json`의 `maxServerVersion` → `maxServer`, `neoDependencies` → `neoDependencies`로 읽습니다. 값이 있을 때만 행에 들어가며, 형식이 잘못된 값(범위로 읽을 수 없는 값, 카탈로그에 없는 패키지 이름)은 validator가 **경고**로 표시합니다. 앱스토어는 그런 버전을 설치 대상에서 빼고 이유를 보여 줍니다.
 - **비파괴 누산**: `sync.sh`는 기존 `packages.json`을 읽어 **새 버전만 prepend**하고 기존 행은 그대로 carry-forward합니다. 한 번 확정된 `minServer`는 daily sync로 덮어쓰이지 않습니다.
 - **수동 백필**: 시스템 도입 이전 과거 릴리스의 `minServer`는 `packages.json`을 직접 편집해 채웁니다.
 
