@@ -60,6 +60,9 @@
         "minServer": "8.5.0",
         "released_at": "2026-04-28T02:10:13Z"
       }
+    ],
+    "neoTypes": [
+      "app"
     ]
   },
   {
@@ -133,6 +136,9 @@
         "minServer": "8.5.0",
         "released_at": "2026-04-28T02:08:29Z"
       }
+    ],
+    "neoTypes": [
+      "app"
     ]
   },
   {
@@ -211,6 +217,9 @@
         "minServer": "8.5.0",
         "released_at": "2026-04-28T02:16:36Z"
       }
+    ],
+    "neoTypes": [
+      "app"
     ]
   },
   {
@@ -244,6 +253,9 @@
         "minServer": "8.5.4",
         "released_at": "2026-06-18T07:48:22Z"
       }
+    ],
+    "neoTypes": [
+      "app"
     ]
   },
   {
@@ -292,6 +304,9 @@
         "minServer": "8.7.3",
         "released_at": "2026-10-29T06:28:47Z"
       }
+    ],
+    "neoTypes": [
+      "app"
     ]
   }
 ]
