@@ -4,7 +4,8 @@
   "private": true,
   "description": "Central hub for managing Neo packages",
   "scripts": {
-    "validate": "node scripts/lib/validate.js packages.json"
+    "validate": "node scripts/lib/validate.js packages.json",
+    "test": "node --test scripts/test/sync.test.js"
   },
   "devDependencies": {
     "semver": "^7.6.3"

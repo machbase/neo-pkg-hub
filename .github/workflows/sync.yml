@@ -85,8 +85,8 @@ jobs:
       - name: Install deps (semver)
         run: npm install --no-audit --no-fund
 
-      # exit 2 is sync.sh's "published fine, but one or more repositories could not
-      # be read". Those packages kept their previous entry, so the output is still
+      # exit 2 is sync.sh's "published fine, but one or more packages could not be
+      # read in full". Those packages kept their previous entry, so the output is still
       # valid and MUST be committed — failing here instead would strand the catalog
       # on an ever-staler file while fixing nothing. The job is failed at the very
       # end, after the push, by "Fail on unreachable packages".
@@ -153,6 +153,6 @@ jobs:
       - name: Fail on unreachable packages
         if: steps.sync.outputs.skipped == 'true'
         run: |
-          echo "ERROR one or more registered repositories could not be read — see 'Run sync'."
-          echo "Restore public access, or remove the package from packages.yaml."
+          echo "ERROR one or more registered packages could not be read — see 'Run sync' for which and why."
+          echo "If it repeats: restore public access or fix the file, or remove the package from packages.yaml."
           exit 1
